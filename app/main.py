@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import joblib
+import pandas as pd
 from fastapi import FastAPI, HTTPException
 
 from app.schemas import Booking, PredictionResponse
@@ -33,6 +34,14 @@ app = FastAPI(
 )
 
 
+def get_model():
+    """Renvoie le modèle chargé au démarrage (503 s'il n'est pas disponible)."""
+    model = state.get("model")
+    if model is None:
+        raise HTTPException(status_code=503, detail="Modèle non chargé")
+    return model
+
+
 @app.get("/health")
 def health() -> dict:
     """Le service est-il en vie, et le modèle chargé ?"""
@@ -41,9 +50,18 @@ def health() -> dict:
 
 @app.post("/predict", response_model=PredictionResponse)
 def predict(booking: Booking) -> PredictionResponse:
-    """Prédit l'annulation d'une réservation.
+    """Prédit l'annulation d'une réservation."""
+    # 1. Le modèle chargé une seule fois par le lifespan
+    model = get_model()
 
-    TODO 
-    
-    """
-    raise HTTPException(status_code=501, detail="Route /predict pas encore implémentée")
+    # 2. Réservation → DataFrame d'UNE ligne, colonnes dans l'ordre de l'entraînement
+    X = pd.DataFrame([booking.model_dump()])[list(model.feature_names_in_)]
+
+    # 3. Le pipeline encode lui-même, puis prédit
+    #    predict → array([0]) ; predict_proba → array([[proba_non_annulée, proba_annulée]])
+    annulation = model.predict(X)[0]
+    idx_annulation = list(model.classes_).index(1)  # colonne de la classe « annulée »
+    probabilite = model.predict_proba(X)[0, idx_annulation]
+
+    # 4. Types numpy → types Python (sinon non sérialisables en JSON)
+    return PredictionResponse(annulation=bool(annulation), probabilite_annulation=float(probabilite))
