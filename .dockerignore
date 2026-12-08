@@ -1,0 +1,11 @@
+# Seul ce qui sert à faire TOURNER le service doit entrer dans l'image
+.venv/
+.git/
+__pycache__/
+.pytest_cache/
+logs/
+tests/
+data/
+mini-cours/
+*.md
+.DS_Store
