@@ -1,17 +1,23 @@
 """API de prédiction d'annulation — Escale Atlantique (mission FastIA)."""
 
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import joblib
 import pandas as pd
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from loguru import logger
 
+from app.logging_config import setup_logging
 from app.schemas import Booking, PredictionResponse
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 MODEL_PATH = Path(os.getenv("MODEL_PATH", ROOT_DIR / "model" / "cancellation_model.joblib"))
+LOG_PATH = Path(os.getenv("LOG_PATH", ROOT_DIR / "logs" / "api.log"))
 
 # Objets partagés par toutes les requêtes (ici : le modèle)
 state: dict = {}
@@ -19,11 +25,14 @@ state: dict = {}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Exécuté UNE fois au démarrage : on charge le modèle en mémoire
+    # Exécuté UNE fois au démarrage : on configure les logs et on charge le modèle en mémoire
+    setup_logging(LOG_PATH)
     state["model"] = joblib.load(MODEL_PATH)
+    logger.info("Modèle chargé depuis {}", MODEL_PATH)
     yield
     # Exécuté à l'arrêt du serveur
     state.clear()
+    logger.info("Arrêt du service")
 
 
 app = FastAPI(
@@ -32,6 +41,14 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def log_validation_error(request: Request, exc: RequestValidationError):
+    """Journalise les entrées refusées (422), puis renvoie la réponse standard de FastAPI."""
+    champs = [".".join(str(loc) for loc in err["loc"]) for err in exc.errors()]
+    logger.warning("{} {} | entrée refusée (422) | champs en erreur : {}", request.method, request.url.path, champs)
+    return await request_validation_exception_handler(request, exc)
 
 
 def get_model():
@@ -51,17 +68,32 @@ def health() -> dict:
 @app.post("/predict", response_model=PredictionResponse)
 def predict(booking: Booking) -> PredictionResponse:
     """Prédit l'annulation d'une réservation."""
+    start = time.perf_counter()
+
     # 1. Le modèle chargé une seule fois par le lifespan
     model = get_model()
 
-    # 2. Réservation → DataFrame d'UNE ligne, colonnes dans l'ordre de l'entraînement
+    # 2. Objet Pydantic → dict → DataFrame d'UNE ligne. Le pipeline sélectionne
+    #    ses colonnes par leur nom : on les remet dans l'ordre vu à l'entraînement
+    #    (une KeyError ici signalerait un schéma désaligné avec le modèle).
     X = pd.DataFrame([booking.model_dump()])[list(model.feature_names_in_)]
 
-    # 3. Le pipeline encode lui-même, puis prédit
-    #    predict → array([0]) ; predict_proba → array([[proba_non_annulée, proba_annulée]])
+    # 3. Le pipeline encode et impute lui-même, puis prédit.
+    #    predict → array([0]) ; predict_proba → array([[p_classe_0, p_classe_1]])
     annulation = model.predict(X)[0]
     idx_annulation = list(model.classes_).index(1)  # colonne de la classe « annulée »
     probabilite = model.predict_proba(X)[0, idx_annulation]
 
     # 4. Types numpy → types Python (sinon non sérialisables en JSON)
-    return PredictionResponse(annulation=bool(annulation), probabilite_annulation=float(probabilite))
+    response = PredictionResponse(annulation=bool(annulation), probabilite_annulation=float(probabilite))
+
+    # 5. Une ligne de log par appel : entrée, prédiction, durée
+    duree_ms = (time.perf_counter() - start) * 1000
+    logger.info(
+        "POST /predict | entrée={} | annulation={} | probabilité={:.4f} | durée={:.1f} ms",
+        booking.model_dump_json(),
+        response.annulation,
+        response.probabilite_annulation,
+        duree_ms,
+    )
+    return response
