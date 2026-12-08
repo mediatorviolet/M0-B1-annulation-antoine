@@ -73,6 +73,7 @@ curl http://localhost:8000/health
 |---|---|---|
 | `GET` | `/health` | Le service est-il en vie, et le modèle chargé ? |
 | `POST` | `/predict` | Prédit l'annulation d'une réservation |
+| `POST` | `/predict/batch` | Prédit l'annulation de 1 à 1 000 réservations en un seul appel |
 | `GET` | `/info` | Fiche du modèle servi : nom, version, date d'entraînement, colonnes attendues, métriques |
 | `GET` | `/docs` | Documentation interactive (Swagger) |
 
@@ -111,6 +112,23 @@ La réponse :
 ```json
 {"annulation": false, "probabilite_annulation": 0.0002650075603368605}
 ```
+
+### Plusieurs réservations : `/predict/batch`
+
+Le corps est une **liste** de 1 à 1 000 réservations, au même format que pour `/predict`. La réponse est une liste de prédictions, **dans le même ordre** :
+
+```bash
+curl -X POST http://localhost:8000/predict/batch \
+  -H "Content-Type: application/json" \
+  -d "[$(cat data/exemple_reservation.json), $(cat data/exemple_reservation.json)]"
+```
+
+```json
+[{"annulation": false, "probabilite_annulation": 0.0002650075603368605},
+ {"annulation": false, "probabilite_annulation": 0.0002650075603368605}]
+```
+
+Le lot est traité en un seul appel au modèle : 1 000 réservations prennent environ 0,1 s, contre plus de 30 s en 1 000 appels à `/predict`. Si une seule réservation est invalide, **tout le lot** est refusé en 422, et `loc` indique sa position (à partir de 0) : `["body", 3, "adults"]` désigne la 4ᵉ réservation.
 
 ### Les champs d'une réservation
 
@@ -163,7 +181,7 @@ Les listes de valeurs sont celles que le modèle a vues à l'entraînement. Les 
 pytest -v
 ```
 
-Les 28 tests utilisent le `TestClient` de FastAPI, sans serveur à lancer.
+Les 32 tests utilisent le `TestClient` de FastAPI, sans serveur à lancer.
 
 | Test | Ce qu'il vérifie |
 |---|---|
@@ -175,6 +193,7 @@ Les 28 tests utilisent le `TestClient` de FastAPI, sans serveur à lancer.
 | Champ manquant, champ inconnu | Code 422 |
 | Robustesse | Après une erreur 422, le service répond toujours |
 | `/info` | La fiche du modèle est renvoyée, et les colonnes attendues par le modèle sont exactement les champs du schéma |
+| `/predict/batch` | Une prédiction par réservation, dans l'ordre et identique au modèle ; code 422 pour une liste vide, pour plus de 1 000 réservations, ou si une réservation du lot est invalide (avec sa position) |
 
 Les tests écrivent leurs logs dans `logs/tests.log`, pour ne pas mélanger leurs lignes aux vrais appels de `logs/api.log`.
 
@@ -204,13 +223,13 @@ Ils sont écrits avec Loguru, dans la console et dans `logs/api.log`. Chaque app
 
 - [x] **`HEALTHCHECK` dans le Dockerfile** : fait.
 - [x] **`GET /info`** : fait. La fiche `model/model_info.json` est lue une fois dans le lifespan. Les colonnes attendues sont lues dans le modèle lui-même (`feature_names_in_`) plutôt que dans la fiche : c'est ce que le modèle attend réellement.
-- [ ] **`POST /predict/batch`** : accepter une liste de réservations (`list[Booking]`, avec une taille maximale), construire **un seul** DataFrame de N lignes, et appeler `predict_proba` une seule fois, ce qui est bien plus rapide que N appels. On renverrait une liste de `PredictionResponse` et on écrirait une ligne de log avec le nombre de réservations et la durée.
+- [x] **`POST /predict/batch`** : fait. `/predict` et `/predict/batch` passent par la même fonction `predire()`, qui construit **un seul** DataFrame de N lignes et appelle le modèle une seule fois. Le log du lot contient le nombre de réservations, le nombre d'annulations prédites et la durée, mais pas les entrées.
 
 ## Structure du projet
 
 ```
 app/
-  main.py            # application FastAPI : lifespan, /health, /predict, logs
+  main.py            # application FastAPI : lifespan, /health, /info, /predict, /predict/batch, logs
   schemas.py         # schémas Pydantic : contraintes sur les entrées, format de la réponse
   logging_config.py  # configuration Loguru (console + logs/api.log)
 model/
@@ -225,6 +244,7 @@ tests/
   test_health.py     # tests de /health et de la documentation
   test_predict.py    # tests de /predict
   test_info.py       # test de /info
+  test_predict_batch.py  # tests de /predict/batch
 mini-cours/          # supports de cours du brief
 Dockerfile           # image de production (python:3.11-slim, non-root, HEALTHCHECK)
 .dockerignore        # ce qui n'entre pas dans l'image

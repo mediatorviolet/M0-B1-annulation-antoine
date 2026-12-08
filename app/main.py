@@ -5,10 +5,11 @@ import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 
 import joblib
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from loguru import logger
@@ -62,6 +63,26 @@ def get_model():
     return model
 
 
+def predire(model, bookings: list[Booking]) -> list[PredictionResponse]:
+    """N réservations → N prédictions, en UN seul appel au modèle."""
+    # 1. Objets Pydantic → dicts → DataFrame de N lignes. Le pipeline sélectionne
+    #    ses colonnes par leur nom : on les remet dans l'ordre vu à l'entraînement
+    #    (une KeyError ici signalerait un schéma désaligné avec le modèle).
+    X = pd.DataFrame([b.model_dump() for b in bookings])[list(model.feature_names_in_)]
+
+    # 2. Le pipeline encode et impute lui-même, puis prédit.
+    #    predict → array([0, 1, …]) ; predict_proba → une ligne par réservation, une colonne par classe
+    annulations = model.predict(X)
+    idx_annulation = list(model.classes_).index(1)  # colonne de la classe « annulée »
+    probabilites = model.predict_proba(X)[:, idx_annulation]  # toutes les lignes, colonne « annulée »
+
+    # 3. Types numpy → types Python (sinon non sérialisables en JSON)
+    return [
+        PredictionResponse(annulation=bool(a), probabilite_annulation=float(p))
+        for a, p in zip(annulations, probabilites)
+    ]
+
+
 @app.get("/health")
 def health() -> dict:
     """Le service est-il en vie, et le modèle chargé ?"""
@@ -90,24 +111,10 @@ def predict(booking: Booking) -> PredictionResponse:
     """Prédit l'annulation d'une réservation."""
     start = time.perf_counter()
 
-    # 1. Le modèle chargé une seule fois par le lifespan
-    model = get_model()
+    # Une liste d'UNE réservation → une liste d'UNE prédiction, dont on prend le premier élément
+    response = predire(get_model(), [booking])[0]
 
-    # 2. Objet Pydantic → dict → DataFrame d'UNE ligne. Le pipeline sélectionne
-    #    ses colonnes par leur nom : on les remet dans l'ordre vu à l'entraînement
-    #    (une KeyError ici signalerait un schéma désaligné avec le modèle).
-    X = pd.DataFrame([booking.model_dump()])[list(model.feature_names_in_)]
-
-    # 3. Le pipeline encode et impute lui-même, puis prédit.
-    #    predict → array([0]) ; predict_proba → array([[p_classe_0, p_classe_1]])
-    annulation = model.predict(X)[0]
-    idx_annulation = list(model.classes_).index(1)  # colonne de la classe « annulée »
-    probabilite = model.predict_proba(X)[0, idx_annulation]
-
-    # 4. Types numpy → types Python (sinon non sérialisables en JSON)
-    response = PredictionResponse(annulation=bool(annulation), probabilite_annulation=float(probabilite))
-
-    # 5. Une ligne de log par appel : entrée, prédiction, durée
+    # Une ligne de log par appel : entrée, prédiction, durée
     duree_ms = (time.perf_counter() - start) * 1000
     logger.info(
         "POST /predict | entrée={} | annulation={} | probabilité={:.4f} | durée={:.1f} ms",
@@ -117,3 +124,22 @@ def predict(booking: Booking) -> PredictionResponse:
         duree_ms,
     )
     return response
+
+
+@app.post("/predict/batch", response_model=list[PredictionResponse])
+def predict_batch(
+    bookings: Annotated[list[Booking], Body(min_length=1, max_length=1000)],
+) -> list[PredictionResponse]:
+    """Prédit l'annulation de plusieurs réservations (1 à 1 000), dans l'ordre reçu."""
+    start = time.perf_counter()
+    responses = predire(get_model(), bookings)
+
+    # Pas les entrées ici : 1 000 réservations par ligne rendraient le log illisible
+    duree_ms = (time.perf_counter() - start) * 1000
+    logger.info(
+        "POST /predict/batch | {} réservations | {} annulations prédites | durée={:.1f} ms",
+        len(responses),
+        sum(r.annulation for r in responses),
+        duree_ms,
+    )
+    return responses
