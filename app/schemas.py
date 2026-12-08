@@ -1,5 +1,6 @@
 """Schémas Pydantic : format des entrées et des sorties de l'API."""
 
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -76,3 +77,15 @@ class PredictionResponse(BaseModel):
 
     annulation: bool = Field(description="True si le modèle prédit une annulation")
     probabilite_annulation: float = Field(ge=0, le=1, description="Probabilité d'annulation, entre 0 et 1")
+
+
+class ModelInfo(BaseModel):
+    """Réponse de /info."""
+
+    model_name: str
+    version: str
+    trained_on: date = Field(description="Date d'entraînement")
+    algorithm: str
+    scikit_learn_version: str
+    features: list[str] = Field(description="Colonnes attendues, dans l'ordre de l'entraînement")
+    test_metrics: dict[str, float]

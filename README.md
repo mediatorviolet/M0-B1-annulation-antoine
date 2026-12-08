@@ -73,6 +73,7 @@ curl http://localhost:8000/health
 |---|---|---|
 | `GET` | `/health` | Le service est-il en vie, et le modèle chargé ? |
 | `POST` | `/predict` | Prédit l'annulation d'une réservation |
+| `GET` | `/info` | Fiche du modèle servi : nom, version, date d'entraînement, colonnes attendues, métriques |
 | `GET` | `/docs` | Documentation interactive (Swagger) |
 
 ### Exemple d'appel à `/predict`
@@ -162,7 +163,7 @@ Les listes de valeurs sont celles que le modèle a vues à l'entraînement. Les 
 pytest -v
 ```
 
-Les 27 tests utilisent le `TestClient` de FastAPI, sans serveur à lancer.
+Les 28 tests utilisent le `TestClient` de FastAPI, sans serveur à lancer.
 
 | Test | Ce qu'il vérifie |
 |---|---|
@@ -173,6 +174,7 @@ Les 27 tests utilisent le `TestClient` de FastAPI, sans serveur à lancer.
 | Valeurs invalides (paramétré, 9 cas) | Code 422 : hôtel inconnu, valeurs négatives, mois en français, code pays mal formé, mauvais type, valeur absurde |
 | Champ manquant, champ inconnu | Code 422 |
 | Robustesse | Après une erreur 422, le service répond toujours |
+| `/info` | La fiche du modèle est renvoyée, et les colonnes attendues par le modèle sont exactement les champs du schéma |
 
 Les tests écrivent leurs logs dans `logs/tests.log`, pour ne pas mélanger leurs lignes aux vrais appels de `logs/api.log`.
 
@@ -201,7 +203,7 @@ Ils sont écrits avec Loguru, dans la console et dans `logs/api.log`. Chaque app
 ## Bonus
 
 - [x] **`HEALTHCHECK` dans le Dockerfile** : fait.
-- [ ] **`GET /info`** : lire `model/model_info.json` dans le lifespan (déjà copié dans l'image), le garder dans `state`, et renvoyer le nom du modèle, sa version, sa date d'entraînement et les colonnes attendues.
+- [x] **`GET /info`** : fait. La fiche `model/model_info.json` est lue une fois dans le lifespan. Les colonnes attendues sont lues dans le modèle lui-même (`feature_names_in_`) plutôt que dans la fiche : c'est ce que le modèle attend réellement.
 - [ ] **`POST /predict/batch`** : accepter une liste de réservations (`list[Booking]`, avec une taille maximale), construire **un seul** DataFrame de N lignes, et appeler `predict_proba` une seule fois, ce qui est bien plus rapide que N appels. On renverrait une liste de `PredictionResponse` et on écrirait une ligne de log avec le nombre de réservations et la durée.
 
 ## Structure du projet
@@ -222,6 +224,7 @@ tests/
   conftest.py        # fixture `client` (TestClient) ; logs des tests dans logs/tests.log
   test_health.py     # tests de /health et de la documentation
   test_predict.py    # tests de /predict
+  test_info.py       # test de /info
 mini-cours/          # supports de cours du brief
 Dockerfile           # image de production (python:3.11-slim, non-root, HEALTHCHECK)
 .dockerignore        # ce qui n'entre pas dans l'image

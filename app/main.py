@@ -1,5 +1,6 @@
 """API de prédiction d'annulation — Escale Atlantique (mission FastIA)."""
 
+import json
 import os
 import time
 from contextlib import asynccontextmanager
@@ -13,10 +14,11 @@ from fastapi.exceptions import RequestValidationError
 from loguru import logger
 
 from app.logging_config import setup_logging
-from app.schemas import Booking, PredictionResponse
+from app.schemas import Booking, ModelInfo, PredictionResponse
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 MODEL_PATH = Path(os.getenv("MODEL_PATH", ROOT_DIR / "model" / "cancellation_model.joblib"))
+MODEL_INFO_PATH = MODEL_PATH.parent / "model_info.json"  # la fiche est rangée à côté du modèle
 LOG_PATH = Path(os.getenv("LOG_PATH", ROOT_DIR / "logs" / "api.log"))
 
 # Objets partagés par toutes les requêtes (ici : le modèle)
@@ -28,7 +30,8 @@ async def lifespan(app: FastAPI):
     # Exécuté UNE fois au démarrage : on configure les logs et on charge le modèle en mémoire
     setup_logging(LOG_PATH)
     state["model"] = joblib.load(MODEL_PATH)
-    logger.info("Modèle chargé depuis {}", MODEL_PATH)
+    state["model_info"] = json.loads(MODEL_INFO_PATH.read_text(encoding="utf-8"))
+    logger.info("Modèle chargé depuis {} (version {})", MODEL_PATH, state["model_info"]["version"])
     yield
     # Exécuté à l'arrêt du serveur
     state.clear()
@@ -63,6 +66,23 @@ def get_model():
 def health() -> dict:
     """Le service est-il en vie, et le modèle chargé ?"""
     return {"status": "ok", "model_loaded": "model" in state}
+
+
+@app.get("/info", response_model=ModelInfo)
+def info() -> ModelInfo:
+    """Fiche d'identité du modèle servi."""
+    model = get_model()
+    fiche = state["model_info"]
+    return ModelInfo(
+        model_name=fiche["model_name"],
+        version=fiche["version"],
+        trained_on=fiche["trained_on"],
+        algorithm=fiche["algorithm"],
+        scikit_learn_version=fiche["scikit_learn_version"],
+        # Les colonnes sont lues dans le modèle lui-même : c'est ce qu'il attend réellement
+        features=list(model.feature_names_in_),
+        test_metrics=fiche["test_metrics"],
+    )
 
 
 @app.post("/predict", response_model=PredictionResponse)
