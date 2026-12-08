@@ -55,7 +55,7 @@ curl http://localhost:8000/health
 
 **L'image :**
 
-- Elle part de `python:3.11-slim` et pèse environ 430 Mo une fois décompressée.
+- Elle part de `python:3.11-slim` et pèse environ **450 Mo une fois décompressée** (130 Mo compressée). Pour le vérifier, faites la somme de la colonne SIZE de `docker history fastia-annulation:dev`. Avec le moteur de stockage containerd, la colonne DISK USAGE de `docker images` affiche environ 580 Mo, parce qu'elle additionne les fichiers décompressés et les archives compressées.
 - L'API tourne avec un utilisateur sans droits d'administration (`appuser`).
 - Docker appelle `/health` toutes les 30 secondes (`HEALTHCHECK`) : la commande `docker ps` affiche alors `healthy` ou `unhealthy`.
 - Les logs sont visibles avec `docker logs <id_du_conteneur>`. Leur heure est en UTC.
